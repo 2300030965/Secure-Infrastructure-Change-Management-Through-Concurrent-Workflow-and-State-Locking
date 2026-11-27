@@ -1,0 +1,33 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# AWS Credentials — NEVER commit
+*.pem
+*.key
+credentials
+.aws/
+
+# Lambda zips
+*.zip
+
+# Node / React
+node_modules/
+dist/
+.env
+.env.local
+.env.production
+
+# Build artifacts
+*.log
+.DS_Store
+Thumbs.db

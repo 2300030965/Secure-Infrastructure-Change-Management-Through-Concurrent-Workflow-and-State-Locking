@@ -1,0 +1,9 @@
+{
+  "environment": "development",
+  "region": "us-east-1",
+  "encryption": false,
+  "publicAccess": true,
+  "owner": "",
+  "resourceType": "s3_bucket",
+  "action": "create"
+}

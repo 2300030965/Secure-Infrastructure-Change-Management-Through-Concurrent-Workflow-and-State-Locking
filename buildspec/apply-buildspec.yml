@@ -1,0 +1,54 @@
+version: 0.2
+
+phases:
+  install:
+    commands:
+      - curl -fsSLo terraform.zip https://releases.hashicorp.com/terraform/1.11.4/terraform_1.11.4_linux_amd64.zip
+      - unzip -o terraform.zip -d /usr/local/bin
+      - terraform version
+
+  pre_build:
+    commands:
+      - echo "Starting Terraform Apply for APPROVED change $CHANGE_ID"
+      - |
+        if [ -z "$CHANGE_ID" ]; then
+          echo "ERROR: CHANGE_ID is required"
+          exit 1
+        fi
+      - mkdir -p approved-plans
+      - |
+        aws dynamodb update-item \
+          --table-name SICM-ChangeRequests \
+          --key "{\"changeId\":{\"S\":\"$CHANGE_ID\"}}" \
+          --update-expression "SET #s = :s, updatedAt = :u" \
+          --expression-attribute-names '{"#s":"status"}' \
+          --expression-attribute-values "{\":s\":{\"S\":\"APPLY_STARTED\"},\":u\":{\"S\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" || true
+
+  build:
+    commands:
+      - |
+        set -e
+        echo "Downloading approved plan from S3..."
+        aws s3 cp \
+          s3://$ARTIFACTS_BUCKET/terraform-plans/$CHANGE_ID/tfplan \
+          approved-plans/approved-tfplan
+        aws s3 cp \
+          s3://$ARTIFACTS_BUCKET/terraform-plans/$CHANGE_ID/tfplan.sha256 \
+          approved-plans/tfplan.sha256
+        echo "Verifying plan checksum..."
+        EXPECTED=$(cat approved-plans/tfplan.sha256)
+        ACTUAL=$(sha256sum approved-plans/approved-tfplan | awk '{print $1}')
+        if [ "$EXPECTED" != "$ACTUAL" ]; then
+          echo "CHECKSUM MISMATCH — plan has been tampered with!"
+          exit 1
+        fi
+        echo "Checksum verified: $ACTUAL"
+        cd terraform
+        terraform init -input=false -reconfigure
+        echo "Applying approved plan..."
+        terraform apply -input=false -auto-approve ../approved-plans/approved-tfplan
+        echo "Terraform apply completed successfully"
+
+  post_build:
+    commands:
+      - echo "Apply complete for change $CHANGE_ID"

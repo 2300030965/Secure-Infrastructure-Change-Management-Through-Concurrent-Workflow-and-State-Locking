@@ -1,0 +1,9 @@
+{
+  "environment": "development",
+  "region": "ap-south-1",
+  "encryption": true,
+  "publicAccess": false,
+  "owner": "ProjectTeam",
+  "resourceType": "s3_bucket",
+  "action": "create"
+}

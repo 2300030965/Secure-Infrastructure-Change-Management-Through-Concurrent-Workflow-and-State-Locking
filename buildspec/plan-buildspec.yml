@@ -1,0 +1,57 @@
+version: 0.2
+
+phases:
+  install:
+    commands:
+      - curl -fsSLo terraform.zip https://releases.hashicorp.com/terraform/1.11.4/terraform_1.11.4_linux_amd64.zip
+      - unzip -o terraform.zip -d /usr/local/bin
+      - terraform version
+
+  pre_build:
+    commands:
+      - echo "Starting Terraform Plan for change $CHANGE_ID"
+      - mkdir -p plans
+      - |
+        if [ -n "$CHANGE_ID" ]; then
+          aws dynamodb update-item \
+            --table-name SICM-ChangeRequests \
+            --key "{\"changeId\":{\"S\":\"$CHANGE_ID\"}}" \
+            --update-expression "SET #s = :s, updatedAt = :u" \
+            --expression-attribute-names '{"#s":"status"}' \
+            --expression-attribute-values "{\":s\":{\"S\":\"PLAN_CREATED\"},\":u\":{\"S\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" || true
+        fi
+
+  build:
+    commands:
+      - |
+        set -e
+        cd terraform
+        terraform init -input=false -reconfigure
+        terraform fmt -check
+        terraform validate
+        terraform plan -input=false -out=../plans/tfplan-$CHANGE_ID \
+          -var="unique_suffix=$UNIQUE_SUFFIX" \
+          -var="environment=$TF_ENVIRONMENT"
+        terraform show -no-color ../plans/tfplan-$CHANGE_ID > ../plans/plan-summary-$CHANGE_ID.txt
+        cat ../plans/plan-summary-$CHANGE_ID.txt
+
+  post_build:
+    commands:
+      - |
+        set -e
+        echo "Terraform plan completed. Uploading artifacts."
+        aws s3 cp plans/tfplan-$CHANGE_ID \
+          s3://$ARTIFACTS_BUCKET/terraform-plans/$CHANGE_ID/tfplan
+        aws s3 cp plans/plan-summary-$CHANGE_ID.txt \
+          s3://$ARTIFACTS_BUCKET/terraform-plans/$CHANGE_ID/plan-summary.txt
+        CHECKSUM=$(sha256sum plans/tfplan-$CHANGE_ID | awk '{print $1}')
+        echo $CHECKSUM > plans/tfplan-$CHANGE_ID.sha256
+        aws s3 cp plans/tfplan-$CHANGE_ID.sha256 \
+          s3://$ARTIFACTS_BUCKET/terraform-plans/$CHANGE_ID/tfplan.sha256
+        echo "Plan artifacts uploaded to S3"
+
+artifacts:
+  files:
+    - plans/**
+  base-directory: .
+  discard-paths: no

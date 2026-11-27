@@ -1,0 +1,74 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - pip install checkov==3.2.372
+      - curl -L -o opa https://openpolicyagent.org/downloads/v0.68.0/opa_linux_amd64_static
+      - chmod +x opa
+      - ./opa version
+      - checkov --version
+
+  pre_build:
+    commands:
+      - mkdir -p reports
+      - echo "Starting security validation for change $CHANGE_ID"
+      - |
+        if [ -n "$CHANGE_ID" ]; then
+          aws dynamodb update-item \
+            --table-name SICM-ChangeRequests \
+            --key "{\"changeId\":{\"S\":\"$CHANGE_ID\"}}" \
+            --update-expression "SET #s = :s, updatedAt = :u" \
+            --expression-attribute-names '{"#s":"status"}' \
+            --expression-attribute-values "{\":s\":{\"S\":\"SECURITY_CHECK\"},\":u\":{\"S\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" || true
+        fi
+
+  build:
+    commands:
+      - |
+        echo "=== Running Checkov IaC Scan ==="
+        checkov -d terraform --framework terraform -o json > reports/checkov.json || CHECKOV_EXIT=$?
+        echo "Checkov exit code: ${CHECKOV_EXIT:-0}"
+        # Fail build if Checkov found FAILED checks
+        if [ "${CHECKOV_EXIT:-0}" -eq 1 ]; then
+          echo "CHECKOV_STATUS=FAILED" >> reports/status.txt
+          cat reports/checkov.json | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'Passed: {d[\"summary\"][\"passed\"]}, Failed: {d[\"summary\"][\"failed\"]}')"
+          exit 1
+        fi
+        echo "CHECKOV_STATUS=PASSED" >> reports/status.txt
+      - |
+        echo "=== Running OPA Policy Gate ==="
+        ./opa eval --format pretty \
+          --data policies/security.rego \
+          --input policies/test-input.json \
+          "data.sicm.security.allow" > reports/opa-allow.txt 2>&1
+        OPA_ALLOW=$(cat reports/opa-allow.txt | tr -d '[:space:]')
+        echo "OPA allow result: $OPA_ALLOW"
+        ./opa eval --format pretty \
+          --data policies/security.rego \
+          --input policies/test-input.json \
+          "data.sicm.security.deny" > reports/opa-deny.txt 2>&1
+        echo "OPA deny result:"
+        cat reports/opa-deny.txt
+        if [ "$OPA_ALLOW" != "true" ]; then
+          echo "OPA_STATUS=DENIED" >> reports/status.txt
+          echo "OPA policy denied the request"
+          cat reports/opa-deny.txt
+          exit 1
+        fi
+        echo "OPA_STATUS=ALLOWED" >> reports/status.txt
+
+  post_build:
+    commands:
+      - echo "Security validation completed"
+      - cat reports/status.txt
+      - |
+        aws s3 cp reports/ s3://$ARTIFACTS_BUCKET/security-reports/$CHANGE_ID/ --recursive || true
+
+artifacts:
+  files:
+    - reports/**
+  base-directory: .
+  discard-paths: no
